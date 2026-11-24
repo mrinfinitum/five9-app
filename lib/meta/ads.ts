@@ -51,6 +51,9 @@ async function graphUrl<T>(url: string, token: string): Promise<T> {
   const body = (await response.json().catch(() => ({}))) as T & GraphError;
   if (!response.ok || body.error) {
     const code = body.error?.code;
+    // Meta's own words, so a permissions problem can be told apart from the rest.
+    const raw = `Meta said: ${body.error?.message ?? response.statusText} (code ${code ?? response.status}${body.error?.error_subcode ? `/${body.error.error_subcode}` : ""})`;
+    console.error("[meta] API error", raw);
     const message =
       code === 190
         ? "The Meta token has expired or was revoked. Generate a new system-user token and update META_ACCESS_TOKEN."
@@ -58,8 +61,8 @@ async function graphUrl<T>(url: string, token: string): Promise<T> {
           ? "Meta is rate-limiting requests right now. Try again in a few minutes."
           : code === 10 || code === 200 || (code === 100 && body.error?.error_subcode === 33)
             ? "The Meta token can't see this ad account. Assign the ad account to the system user (View performance)."
-            : (body.error?.message ?? response.statusText);
-    throw new MetaApiError(message, response.status);
+            : null;
+    throw new MetaApiError(message ? `${message} ${raw}` : raw, response.status);
   }
   return body;
 }
