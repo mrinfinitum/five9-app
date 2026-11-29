@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { connection, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { buildWebWeeklyEmails, sendWebWeeklyEmails } from "@/lib/email/web-weekly";
+import { buildWebWeeklyEmails, sendWebWeeklyEmails, webWeeklyEmailBoards } from "@/lib/email/web-weekly";
 import { visibleWebSites } from "@/lib/google/access";
 import { publicOrigin } from "@/lib/request-origin";
 
@@ -17,7 +17,8 @@ function cronAuthorized(request: NextRequest) {
 }
 
 /**
- * Monday web report emails, one per client board with a GA4 property.
+ * Monday web report emails, one per emailed client board (UpSwing only by
+ * default; see webWeeklyEmailBoards) with a GA4 property. Any client can be previewed.
  * - `?preview=1` (optionally `&client=slug&week=YYYY-MM-DD`) shows one email in
  *   the browser, for a signed-in web analytics viewer or a cron-secret caller.
  * - With `Authorization: Bearer $CRON_SECRET`: `?dry=1` lists what would be
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
 
   if (!cron) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
-  const emails = await buildWebWeeklyEmails(origin);
+  const emails = await buildWebWeeklyEmails(origin, { slugs: webWeeklyEmailBoards() });
   const summary = emails.map((e) => ({ board: e.site.slug, to: e.to, subject: e.subject, insights: e.report.insights.length, meta: e.meta ? ("error" in e.meta ? `error: ${e.meta.error}` : true) : false }));
   const sendingEnabled = process.env.WEB_WEEKLY_EMAIL_SEND !== "0";
   if (params.get("dry") === "1" || !sendingEnabled) {

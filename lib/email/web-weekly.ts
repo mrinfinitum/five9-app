@@ -8,7 +8,7 @@ import { sendEmail } from "./send";
 import { button, escapeHtml, layout } from "./templates";
 
 /**
- * Monday web report: one email per client board with a GA4 property, built
+ * Monday web report: one email per emailed client board (webWeeklyEmailBoards) with a GA4 property, built
  * from the same weekly report as /web/weekly. Email clients strip SVG, so the
  * trend is drawn with table cells.
  */
@@ -37,6 +37,17 @@ const BOARD_RECIPIENTS: Record<string, string[]> = {
   "upswing-golf": ["justin@upswinggolf.com"],
 };
 
+/** Boards whose weekly report is emailed (override with WEB_WEEKLY_BOARDS, comma-separated slugs). Others can still be previewed. */
+const DEFAULT_EMAIL_BOARDS = ["upswing-golf"];
+
+export function webWeeklyEmailBoards() {
+  const configured = (process.env.WEB_WEEKLY_BOARDS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.length ? configured : DEFAULT_EMAIL_BOARDS;
+}
+
 export function webWeeklyRecipients(boardSlug: string) {
   const configured = (process.env.WEB_WEEKLY_EMAILS ?? "")
     .split(",")
@@ -46,8 +57,13 @@ export function webWeeklyRecipients(boardSlug: string) {
 }
 
 /** `withMeta: false` leaves the Meta ads section out (a preview for someone without Meta access). */
-export async function buildWebWeeklyEmails(origin: string, only?: { slug?: string; week?: string; withMeta?: boolean }): Promise<WebWeeklyEmail[]> {
-  const sites = (await listWebSites()).filter((s) => s.ga4PropertyId && (!only?.slug || s.slug === only.slug));
+export async function buildWebWeeklyEmails(
+  origin: string,
+  only?: { slug?: string; slugs?: string[]; week?: string; withMeta?: boolean },
+): Promise<WebWeeklyEmail[]> {
+  const sites = (await listWebSites()).filter(
+    (s) => s.ga4PropertyId && (!only?.slug || s.slug === only.slug) && (!only?.slugs || only.slugs.includes(s.slug)),
+  );
   const emails: WebWeeklyEmail[] = [];
   for (const site of sites) {
     const report = await weeklyReport(site.ga4PropertyId!, only?.week);
