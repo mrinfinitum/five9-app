@@ -197,6 +197,10 @@ function renderMeta(meta: WeeklyMeta, th: Cell, td: Cell) {
   if ("error" in meta) {
     return `${heading}<p style="font-size:14px;color:${MUTED}">Meta ads couldn't be loaded this week: ${escapeHtml(meta.error)}</p>`;
   }
+  const spend = meta.totals.find((t) => t.key === "spend");
+  if (spend && !spend.current && !spend.previous) {
+    return `${heading}<p style="font-size:14px;color:${MUTED}">No ad spend this week or last.</p>`;
+  }
   const cards = meta.totals.map(
     (t) => `<td width="50%" valign="top" style="padding:6px">
 <div style="border:1px solid ${LINE};border-radius:8px;padding:10px 12px">

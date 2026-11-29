@@ -175,6 +175,15 @@ async function MetaWeek({ adAccountId, report }: { adAccountId: string; report: 
       </section>
     );
   }
+  const spend = meta.totals.find((t) => t.key === "spend");
+  if (spend && !spend.current && !spend.previous) {
+    return (
+      <section className="space-y-2 border-t border-line pt-6">
+        {heading}
+        <p className="text-sm text-muted">No ad spend this week or last.</p>
+      </section>
+    );
+  }
   return (
     <section className="space-y-3 border-t border-line pt-6">
       <div>
