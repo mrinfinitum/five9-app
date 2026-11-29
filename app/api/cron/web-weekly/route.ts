@@ -39,7 +39,9 @@ export async function GET(request: NextRequest) {
   const slug = cron ? requested : allowed.find((s) => !requested || s.slug === requested)?.slug;
 
   if (params.get("preview") === "1" && (cron || slug)) {
-    const emails = await buildWebWeeklyEmails(origin, { slug, week: params.get("week") ?? undefined });
+    // Meta ads only for viewers who have Meta access to this client.
+    const withMeta = cron || Boolean(allowed.find((s) => s.slug === slug)?.canMeta);
+    const emails = await buildWebWeeklyEmails(origin, { slug, week: params.get("week") ?? undefined, withMeta });
     const email = emails[0];
     if (!email) {
       return new Response("No client with a GA4 property matches.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -50,7 +52,7 @@ export async function GET(request: NextRequest) {
   if (!cron) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const emails = await buildWebWeeklyEmails(origin);
-  const summary = emails.map((e) => ({ board: e.site.slug, to: e.to, subject: e.subject, insights: e.report.insights.length }));
+  const summary = emails.map((e) => ({ board: e.site.slug, to: e.to, subject: e.subject, insights: e.report.insights.length, meta: e.meta ? ("error" in e.meta ? `error: ${e.meta.error}` : true) : false }));
   const sendingEnabled = process.env.WEB_WEEKLY_EMAIL_SEND !== "0";
   if (params.get("dry") === "1" || !sendingEnabled) {
     return Response.json({ dryRun: true, sendingEnabled, count: emails.length, emails: summary });

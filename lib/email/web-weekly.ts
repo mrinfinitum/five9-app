@@ -3,6 +3,7 @@ import { listWebSites, type WebSite } from "@/lib/google/access";
 import { change, formatDay, formatMetric } from "@/lib/google/format";
 import type { Row } from "@/lib/google/reports";
 import { averageLabel, weeklyReport, type InsightTone, type WeeklyReport } from "@/lib/google/weekly";
+import { metaAdsWeek, metaConfigured, type MetaAdsWeek } from "@/lib/meta/ads";
 import { sendEmail } from "./send";
 import { button, escapeHtml, layout } from "./templates";
 
@@ -12,7 +13,21 @@ import { button, escapeHtml, layout } from "./templates";
  * trend is drawn with table cells.
  */
 
-export type WebWeeklyEmail = { site: WebSite; to: string[]; subject: string; html: string; report: WeeklyReport };
+/** The week's Meta ads, or why they couldn't be loaded; absent when the client has no ad account linked. */
+export type WeeklyMeta = MetaAdsWeek | { error: string };
+
+export type WebWeeklyEmail = { site: WebSite; to: string[]; subject: string; html: string; report: WeeklyReport; meta?: WeeklyMeta };
+
+/** Meta ads for the report's week, against the week before. Never throws. */
+export async function weeklyMeta(site: WebSite, report: WeeklyReport): Promise<WeeklyMeta | undefined> {
+  if (!site.metaAdAccountId || !metaConfigured()) return undefined;
+  try {
+    return await metaAdsWeek(site.metaAdAccountId, report.week, report.previousWeek);
+  } catch (error) {
+    console.error("[web-weekly] Meta ads failed", site.slug, error);
+    return { error: error instanceof Error ? error.message : "Couldn't load Meta ads." };
+  }
+}
 
 /** Everyone who gets every board's report (override with WEB_WEEKLY_EMAILS, comma-separated). */
 const DEFAULT_RECIPIENTS = ["geoff@pgamemes.com", "travis@pgamemes.com"];
@@ -30,13 +45,15 @@ export function webWeeklyRecipients(boardSlug: string) {
   return [...new Set([...(configured.length ? configured : DEFAULT_RECIPIENTS), ...(BOARD_RECIPIENTS[boardSlug] ?? [])])];
 }
 
-export async function buildWebWeeklyEmails(origin: string, only?: { slug?: string; week?: string }): Promise<WebWeeklyEmail[]> {
+/** `withMeta: false` leaves the Meta ads section out (a preview for someone without Meta access). */
+export async function buildWebWeeklyEmails(origin: string, only?: { slug?: string; week?: string; withMeta?: boolean }): Promise<WebWeeklyEmail[]> {
   const sites = (await listWebSites()).filter((s) => s.ga4PropertyId && (!only?.slug || s.slug === only.slug));
   const emails: WebWeeklyEmail[] = [];
   for (const site of sites) {
     const report = await weeklyReport(site.ga4PropertyId!, only?.week);
+    const meta = only?.withMeta === false ? undefined : await weeklyMeta(site, report);
     const range = `${formatDay(report.week.start)}–${formatDay(report.week.end)}`;
-    emails.push({ site, to: webWeeklyRecipients(site.slug), report, subject: `${site.name} web report · ${range}`, html: renderEmail(site, report, origin) });
+    emails.push({ site, to: webWeeklyRecipients(site.slug), report, meta, subject: `${site.name} web report · ${range}`, html: renderEmail(site, report, origin, meta) });
   }
   return emails;
 }
@@ -61,13 +78,16 @@ const GREEN = "#15803d";
 const MUTED = "#777";
 const LINE = "#e5e5e5";
 
-function delta(current: number, base: number | null) {
+/** `tone`: "up" when a rise is good (the default), "down" when a fall is good, "none" for no color (spend). */
+function delta(current: number, base: number | null, tone: "up" | "down" | "none" = "up") {
   if (base === null) return `<span style="color:${MUTED}">–</span>`;
   const d = change(current, base);
   if (d === null) return `<span style="color:${MUTED}">new</span>`;
   const rounded = Math.round(d * 100);
   if (!rounded) return `<span style="color:${MUTED}">0%</span>`;
-  return `<span style="color:${rounded > 0 ? GREEN : RED};font-weight:700">${rounded > 0 ? "+" : "−"}${Math.abs(rounded)}%</span>`;
+  const good = tone === "down" ? rounded < 0 : rounded > 0;
+  const color = tone === "none" ? "#333" : good ? GREEN : RED;
+  return `<span style="color:${color};font-weight:700">${rounded > 0 ? "+" : "−"}${Math.abs(rounded)}%</span>`;
 }
 
 const TONE: Record<InsightTone, { color: string; mark: string }> = {
@@ -77,7 +97,7 @@ const TONE: Record<InsightTone, { color: string; mark: string }> = {
   info: { color: "#0284c7", mark: "●" },
 };
 
-function renderEmail(site: WebSite, r: WeeklyReport, origin: string) {
+function renderEmail(site: WebSite, r: WeeklyReport, origin: string, meta?: WeeklyMeta) {
   const label = averageLabel(r.weeksInAverage);
   const range = `${formatDay(r.week.start)} – ${formatDay(r.week.end, true)}`;
   const link = `${origin}/web/weekly?client=${encodeURIComponent(site.slug)}&week=${r.week.start}`;
@@ -164,7 +184,43 @@ ${
 ${list("Top pages", "Views", r.pages)}
 ${list("Landing pages", "Sessions", r.landingPages)}
 ${list("Countries", "Users", r.countries)}
+${meta ? renderMeta(meta, th, td) : ""}
 ${button(link, "Open the full report")}
 ${r.isStore ? `<p style="font-size:12px;color:${MUTED}">Purchases and revenue are what Google Analytics recorded; the store's own sales report is the true number.</p>` : ""}`;
   return layout(content, origin);
+}
+
+type Cell = (html: string, align?: string) => string;
+
+function renderMeta(meta: WeeklyMeta, th: Cell, td: Cell) {
+  const heading = `<h2 style="font-size:18px;margin:30px 0 2px;padding-top:18px;border-top:2px solid ${LINE}"><span style="display:inline-block;background:#0866ff;color:#fff;font-size:11px;font-weight:900;padding:2px 6px;border-radius:4px;vertical-align:middle">Meta</span> Meta ads</h2>`;
+  if ("error" in meta) {
+    return `${heading}<p style="font-size:14px;color:${MUTED}">Meta ads couldn't be loaded this week: ${escapeHtml(meta.error)}</p>`;
+  }
+  const cards = meta.totals.map(
+    (t) => `<td width="50%" valign="top" style="padding:6px">
+<div style="border:1px solid ${LINE};border-radius:8px;padding:10px 12px">
+<div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;color:${MUTED}">${escapeHtml(t.label)}</div>
+<div style="font-size:22px;font-weight:900;margin:2px 0">${formatMetric(t.current, t.format, true)}</div>
+<div style="font-size:12px;color:${MUTED}">Last week ${formatMetric(t.previous, t.format, true)} ${delta(t.current, t.previous, t.key === "spend" ? "none" : t.lowerIsBetter ? "down" : "up")}</div>
+</div></td>`,
+  );
+  const rows = [];
+  for (let i = 0; i < cards.length; i += 2) rows.push(`<tr>${cards[i]}${cards[i + 1] ?? '<td width="50%"></td>'}</tr>`);
+  const money = `currency:${meta.currency}` as const;
+  const campaigns = meta.campaigns.length
+    ? `<h3 style="font-size:15px;margin:22px 0 6px">Campaigns</h3><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>${th("Campaign", "left")}${th("Spend")}${
+        meta.hasPurchases ? `${th("Purch.")}${th("ROAS")}` : ""
+      }</tr>${meta.campaigns
+        .map(
+          (c) =>
+            `<tr>${td(escapeHtml(c.label), "left")}${td(formatMetric(c.value, money))}${(meta.hasPurchases ? (c.cells ?? []) : []).map((cell) => td(formatMetric(cell.value, cell.format))).join("")}</tr>`,
+        )
+        .join("")}</table>`
+    : `<p style="font-size:14px;color:${MUTED}">No ad spend this week.</p>`;
+  return `${heading}<p style="margin:0 0 10px;color:${MUTED};font-size:13px">Same week vs the week before · ${escapeHtml(meta.accountName)}${
+    meta.hasPurchases ? " · purchases use Meta's own attribution, so they won't match Google Analytics" : ""
+  }</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 -6px">${rows.join("")}</table>
+${campaigns}`;
 }

@@ -163,34 +163,124 @@ function sums(row: InsightRow | undefined): Sums {
 
 const ratio = (a: number, b: number, scale = 1) => (b ? (a / b) * scale : 0);
 
+type Span = { start: string; end: string };
+
+function accountInfo(adAccountId: string) {
+  return cached(`meta:info:${adAccountId}`, 24 * 60 * 60_000, () =>
+    graph<{ name?: string; currency?: string; timezone_name?: string }>(`act_${adAccountId}`, { fields: "name,currency,timezone_name" }),
+  );
+}
+
+/** Account totals for two date ranges, as [current, previous]. */
+async function twoPeriods(act: string, current: Span, previous: Span): Promise<[Sums, Sums]> {
+  const rows =
+    (
+      await graph<{ data?: InsightRow[] }>(`${act}/insights`, {
+        level: "account",
+        fields: "spend,impressions,reach,inline_link_clicks,actions,action_values",
+        time_ranges: JSON.stringify([
+          { since: current.start, until: current.end },
+          { since: previous.start, until: previous.end },
+        ]),
+      })
+    ).data ?? [];
+  return [sums(rows.find((r) => r.date_start === current.start)), sums(rows.find((r) => r.date_start === previous.start))];
+}
+
+/** Campaigns or ads in a date range, most spend first, zero-spend rows dropped. */
+function ranked(act: string, level: "campaign" | "ad", span: Span, limit: number) {
+  return graph<{ data?: InsightRow[] }>(`${act}/insights`, {
+    level,
+    fields: `${level === "campaign" ? "campaign_id,campaign_name" : "ad_id,ad_name"},spend,actions,action_values`,
+    time_range: JSON.stringify({ since: span.start, until: span.end }),
+    sort: JSON.stringify(["spend_descending"]),
+    limit,
+  }).then((r) => (r.data ?? []).filter((row) => num(row.spend) > 0));
+}
+
+function buildTotals(now: Sums, before: Sums, currency: string, hasPurchases: boolean): Total[] {
+  const money: MetricFormat = `currency:${currency}`;
+  const tile = (key: string, label: string, format: MetricFormat, get: (s: Sums) => number, lowerIsBetter?: boolean): Total => ({
+    key,
+    label,
+    format,
+    current: get(now),
+    previous: get(before),
+    ...(lowerIsBetter ? { lowerIsBetter } : {}),
+  });
+  const totals: Total[] = [tile("spend", "Spend", money, (s) => s.spend)];
+  if (hasPurchases) {
+    totals.push(
+      tile("value", "Purchase value", money, (s) => s.value),
+      tile("roas", "ROAS", "multiple", (s) => ratio(s.value, s.spend)),
+      tile("purchases", "Purchases", "number", (s) => s.purchases),
+      tile("cpa", "Cost per purchase", money, (s) => ratio(s.spend, s.purchases), true),
+    );
+  } else {
+    totals.push(tile("reach", "Reach", "number", (s) => s.reach), tile("cpm", "CPM", money, (s) => ratio(s.spend, s.impressions, 1000), true));
+  }
+  totals.push(
+    tile("impressions", "Impressions", "number", (s) => s.impressions),
+    tile("ctr", "Link CTR", "percent", (s) => ratio(s.clicks, s.impressions)),
+    tile("cpc", "Cost per link click", money, (s) => ratio(s.spend, s.clicks), true),
+  );
+  return totals;
+}
+
+function rankedRow(row: InsightRow, hasPurchases: boolean): Row {
+  const s = sums(row);
+  const campaign = row.campaign_id !== undefined || row.campaign_name !== undefined;
+  return {
+    key: (campaign ? (row.campaign_id ?? row.campaign_name) : (row.ad_id ?? row.ad_name)) ?? "",
+    label: (campaign ? row.campaign_name : row.ad_name) || (campaign ? "(unnamed campaign)" : "(unnamed ad)"),
+    value: s.spend,
+    ...(hasPurchases
+      ? {
+          cells: [
+            { label: "Purch.", value: s.purchases, format: "number" as MetricFormat },
+            { label: "ROAS", value: ratio(s.value, s.spend), format: "multiple" as MetricFormat },
+          ],
+        }
+      : {}),
+  };
+}
+
+export type MetaAdsWeek = { currency: string; accountName: string; hasPurchases: boolean; totals: Total[]; campaigns: Row[] };
+
+/** One fixed date range against another (the weekly report's Monday–Sunday weeks). */
+export function metaAdsWeek(adAccountId: string, week: Span, previousWeek: Span): Promise<MetaAdsWeek> {
+  if (!/^\d{1,25}$/.test(adAccountId)) throw new Error("Invalid Meta ad account ID.");
+  const act = `act_${adAccountId}`;
+  return cached(`meta:week:${adAccountId}:${week.start}:${previousWeek.start}`, REPORT_TTL, async () => {
+    const [info, [now, before], campaignRows] = await Promise.all([
+      accountInfo(adAccountId),
+      twoPeriods(act, week, previousWeek),
+      ranked(act, "campaign", week, 8),
+    ]);
+    const currency = info.currency || "USD";
+    const hasPurchases = Boolean(now.purchases || before.purchases);
+    return {
+      currency,
+      accountName: info.name || act,
+      hasPurchases,
+      totals: buildTotals(now, before, currency, hasPurchases),
+      campaigns: campaignRows.map((r) => rankedRow(r, hasPurchases)),
+    };
+  });
+}
+
 export function metaAdsReport(adAccountId: string, days: number): Promise<MetaAdsReport> {
   if (!/^\d{1,25}$/.test(adAccountId)) throw new Error("Invalid Meta ad account ID.");
   const act = `act_${adAccountId}`;
   return cached(`meta:${adAccountId}:${days}`, REPORT_TTL, async () => {
-    const info = await cached(`meta:info:${adAccountId}`, 24 * 60 * 60_000, () =>
-      graph<{ name?: string; currency?: string; timezone_name?: string }>(act, { fields: "name,currency,timezone_name" }),
-    );
+    const info = await accountInfo(adAccountId);
     const currency = info.currency || "USD";
     const win = windowFor(days, info.timezone_name || "America/Chicago");
-    const current = JSON.stringify({ since: win.start, until: win.end });
-    const ranked = (level: "campaign" | "ad", fields: string, limit: number) =>
-      graph<{ data?: InsightRow[] }>(`${act}/insights`, {
-        level,
-        fields: `${fields},spend,actions,action_values`,
-        time_range: current,
-        sort: JSON.stringify(["spend_descending"]),
-        limit,
-      }).then((r) => (r.data ?? []).filter((row) => num(row.spend) > 0));
+    const current = { start: win.start, end: win.end };
+    const money: MetricFormat = `currency:${currency}`;
 
-    const [totalsRows, dailyRows, campaignRows, adRows] = await Promise.all([
-      graph<{ data?: InsightRow[] }>(`${act}/insights`, {
-        level: "account",
-        fields: "spend,impressions,reach,inline_link_clicks,actions,action_values",
-        time_ranges: JSON.stringify([
-          { since: win.start, until: win.end },
-          { since: win.previousStart, until: win.previousEnd },
-        ]),
-      }).then((r) => r.data ?? []),
+    const [[now, before], dailyRows, campaignRows, adRows] = await Promise.all([
+      twoPeriods(act, current, { start: win.previousStart, end: win.previousEnd }),
       allRows<InsightRow>(`${act}/insights`, {
         level: "account",
         fields: "spend,impressions,inline_link_clicks,actions,action_values",
@@ -198,39 +288,12 @@ export function metaAdsReport(adAccountId: string, days: number): Promise<MetaAd
         time_increment: 1,
         limit: 500,
       }),
-      ranked("campaign", "campaign_id,campaign_name", 15),
-      ranked("ad", "ad_id,ad_name", 10),
+      ranked(act, "campaign", current, 15),
+      ranked(act, "ad", current, 10),
     ]);
 
-    const now = sums(totalsRows.find((r) => r.date_start === win.start));
-    const before = sums(totalsRows.find((r) => r.date_start === win.previousStart));
     const hasPurchases = Boolean(now.purchases || before.purchases);
-    const money: MetricFormat = `currency:${currency}`;
-    const tile = (key: string, label: string, format: MetricFormat, get: (s: Sums) => number, lowerIsBetter?: boolean): Total => ({
-      key,
-      label,
-      format,
-      current: get(now),
-      previous: get(before),
-      ...(lowerIsBetter ? { lowerIsBetter } : {}),
-    });
-
-    const totals: Total[] = [tile("spend", "Spend", money, (s) => s.spend)];
-    if (hasPurchases) {
-      totals.push(
-        tile("value", "Purchase value", money, (s) => s.value),
-        tile("roas", "ROAS", "multiple", (s) => ratio(s.value, s.spend)),
-        tile("purchases", "Purchases", "number", (s) => s.purchases),
-        tile("cpa", "Cost per purchase", money, (s) => ratio(s.spend, s.purchases), true),
-      );
-    } else {
-      totals.push(tile("reach", "Reach", "number", (s) => s.reach), tile("cpm", "CPM", money, (s) => ratio(s.spend, s.impressions, 1000), true));
-    }
-    totals.push(
-      tile("impressions", "Impressions", "number", (s) => s.impressions),
-      tile("ctr", "Link CTR", "percent", (s) => ratio(s.clicks, s.impressions)),
-      tile("cpc", "Cost per link click", money, (s) => ratio(s.spend, s.clicks), true),
-    );
+    const totals = buildTotals(now, before, currency, hasPurchases);
 
     // Daily trend, zero-filled so the two windows line up day by day.
     const dates = dayList(win.start, days);
@@ -255,23 +318,6 @@ export function metaAdsReport(adAccountId: string, days: number): Promise<MetaAd
       for (const line of series) line[slot[0]][slot[1]] = s[line.key as keyof Sums];
     }
 
-    const rankedRow = (key: string, label: string, row: InsightRow): Row => {
-      const s = sums(row);
-      return {
-        key,
-        label,
-        value: s.spend,
-        ...(hasPurchases
-          ? {
-              cells: [
-                { label: "Purch.", value: s.purchases, format: "number" as MetricFormat },
-                { label: "ROAS", value: ratio(s.value, s.spend), format: "multiple" as MetricFormat },
-              ],
-            }
-          : {}),
-      };
-    };
-
     return {
       window: win,
       currency,
@@ -279,8 +325,8 @@ export function metaAdsReport(adAccountId: string, days: number): Promise<MetaAd
       hasPurchases,
       totals,
       trend: { dates, previousDates, series },
-      campaigns: campaignRows.map((r) => rankedRow(r.campaign_id ?? r.campaign_name ?? "", r.campaign_name || "(unnamed campaign)", r)),
-      ads: adRows.map((r) => rankedRow(r.ad_id ?? r.ad_name ?? "", r.ad_name || "(unnamed ad)", r)),
+      campaigns: campaignRows.map((r) => rankedRow(r, hasPurchases)),
+      ads: adRows.map((r) => rankedRow(r, hasPurchases)),
     };
   });
 }

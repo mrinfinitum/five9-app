@@ -2,13 +2,14 @@ import { CalendarDays, ChevronLeft, ChevronRight, LayoutDashboard, TriangleAlert
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import { RankedList } from "@/components/web-analytics/charts";
+import { RankedList, TotalTiles } from "@/components/web-analytics/charts";
 import { SiteSwitcher } from "@/components/web-analytics/site-switcher";
 import { ChannelTable, InsightList, WeeklyScorecards, WeeklyTrend } from "@/components/web-analytics/weekly";
 import { requireUser } from "@/lib/auth";
-import { hasWebAnalyticsAccess, visibleWebSites, type WebSite } from "@/lib/google/access";
+import { hasWebAnalyticsAccess, visibleWebSites, type VisibleSite } from "@/lib/google/access";
 import { formatDay } from "@/lib/google/format";
-import { averageLabel, weeklyReport } from "@/lib/google/weekly";
+import { averageLabel, weeklyReport, type WeeklyReport } from "@/lib/google/weekly";
+import { metaAdsWeek, metaConfigured } from "@/lib/meta/ads";
 
 export const metadata = { title: "Weekly web report" };
 
@@ -75,7 +76,7 @@ async function Report({ searchParams }: { searchParams: PageProps<"/web/weekly">
   );
 }
 
-async function WeekSection({ site, week }: { site: WebSite; week?: string }) {
+async function WeekSection({ site, week }: { site: VisibleSite; week?: string }) {
   let report;
   try {
     report = await weeklyReport(site.ga4PropertyId!, week);
@@ -145,6 +146,45 @@ async function WeekSection({ site, week }: { site: WebSite; week?: string }) {
         <RankedList rows={report.countries} title="Countries" unit="Users" />
       </div>
       {report.isStore ? <p className="text-xs text-muted">Purchases and revenue are what Google Analytics recorded; the store&apos;s own sales report is the true number.</p> : null}
+      {site.canMeta && site.metaAdAccountId && metaConfigured() ? (
+        <Suspense fallback={<div className="h-64 animate-pulse rounded-xl bg-panel" />}>
+          <MetaWeek adAccountId={site.metaAdAccountId} report={report} />
+        </Suspense>
+      ) : null}
     </div>
+  );
+}
+
+async function MetaWeek({ adAccountId, report }: { adAccountId: string; report: WeeklyReport }) {
+  const heading = (
+    <h2 className="flex items-center gap-2 text-lg font-black text-white">
+      <span className="rounded bg-[#0866ff] px-1.5 py-0.5 text-[0.65rem] font-black text-white">Meta</span> Meta ads
+    </h2>
+  );
+  let meta;
+  try {
+    meta = await metaAdsWeek(adAccountId, report.week, report.previousWeek);
+  } catch (error) {
+    return (
+      <section className="space-y-3 border-t border-line pt-6">
+        {heading}
+        <div className="card flex items-start gap-3 border-amber-700/50 p-4 text-sm">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <p className="text-neutral-200">{error instanceof Error ? error.message : "Couldn't load Meta ads."}</p>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="space-y-3 border-t border-line pt-6">
+      <div>
+        {heading}
+        <p className="mt-1 text-xs text-muted">
+          Same week vs the week before{meta.hasPurchases ? " · purchases use Meta's own attribution, so they won't match Google Analytics" : ""}
+        </p>
+      </div>
+      <TotalTiles totals={meta.totals} />
+      <RankedList empty="No ad spend this week." format={`currency:${meta.currency}`} rows={meta.campaigns} title="Campaigns" unit="Spend" />
+    </section>
   );
 }
