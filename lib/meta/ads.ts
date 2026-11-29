@@ -6,10 +6,14 @@ import { dayList, windowFor, type MetricFormat, type Row, type Total, type Trend
 /**
  * Meta (Facebook/Instagram) ad results, read-only, through the Marketing API.
  *
- * META_ACCESS_TOKEN is a Business Manager system-user token with the ads_read
- * permission, assigned "View performance" on each client's ad account.
- * META_APP_SECRET is optional; when set, every call carries an appsecret_proof
- * (needed only if the app has "Require app secret" turned on).
+ * Each token is a Business Manager system-user token with the ads_read
+ * permission, assigned "View performance" on the client's ad account. A system
+ * user only sees its own business portfolio, so a client in another portfolio
+ * gets its own token: META_ACCESS_TOKEN, plus any META_ACCESS_TOKEN_<NAME>
+ * (e.g. META_ACCESS_TOKEN_NORTHWESTERN). Each ad account is read with whichever
+ * token can see it.
+ * META_APP_SECRET (or META_APP_SECRET_<NAME> for that token) is optional; when
+ * set, calls carry an appsecret_proof (needed only if the app requires it).
  */
 
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || "v24.0"}`;
@@ -30,50 +34,66 @@ export class MetaApiError extends Error {
   }
 }
 
+/** One system-user token; `name` is its environment variable. */
+type Cred = { name: string; token: string; secret?: string };
+
+function metaTokens(): Cred[] {
+  const creds: Cred[] = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    const match = /^META_ACCESS_TOKEN(_[A-Z0-9_]+)?$/.exec(name);
+    const token = value?.trim();
+    if (!match || !token) continue;
+    const secret = process.env[`META_APP_SECRET${match[1] ?? ""}`]?.trim();
+    creds.push({ name, token, ...(secret ? { secret } : {}) });
+  }
+  // The plain META_ACCESS_TOKEN first, then the rest by name.
+  return creds.sort((a, b) => (a.name === "META_ACCESS_TOKEN" ? -1 : b.name === "META_ACCESS_TOKEN" ? 1 : a.name.localeCompare(b.name)));
+}
+
 export function metaConfigured() {
-  return Boolean(process.env.META_ACCESS_TOKEN?.trim());
+  return metaTokens().length > 0;
 }
 
 type GraphError = { error?: { message?: string; code?: number; error_subcode?: number } };
 
-async function graph<T>(path: string, params: Record<string, string | number> = {}): Promise<T> {
-  const token = process.env.META_ACCESS_TOKEN?.trim();
-  if (!token) throw new MetaNotConfiguredError();
+async function graph<T>(cred: Cred, path: string, params: Record<string, string | number> = {}): Promise<T> {
   const url = new URL(`${GRAPH}/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
-  const secret = process.env.META_APP_SECRET?.trim();
-  if (secret) url.searchParams.set("appsecret_proof", createHmac("sha256", secret).update(token).digest("hex"));
-  return graphUrl<T>(url.toString(), token);
+  if (cred.secret) url.searchParams.set("appsecret_proof", createHmac("sha256", cred.secret).update(cred.token).digest("hex"));
+  return graphUrl<T>(cred, url.toString());
 }
 
-async function graphUrl<T>(url: string, token: string): Promise<T> {
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+async function graphUrl<T>(cred: Cred, url: string): Promise<T> {
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${cred.token}` }, cache: "no-store" });
   const body = (await response.json().catch(() => ({}))) as T & GraphError;
   if (!response.ok || body.error) {
     const code = body.error?.code;
+    const subcode = body.error?.error_subcode;
     // Meta's own words, so a permissions problem can be told apart from the rest.
-    const raw = `Meta said: ${body.error?.message ?? response.statusText} (code ${code ?? response.status}${body.error?.error_subcode ? `/${body.error.error_subcode}` : ""})`;
-    console.error("[meta] API error", raw);
+    const raw = `Meta said: ${body.error?.message ?? response.statusText} (code ${code ?? response.status}${subcode ? `/${subcode}` : ""})`;
+    console.error("[meta] API error", cred.name, raw);
     const message =
       code === 190
-        ? "The Meta token has expired or was revoked. Generate a new system-user token and update META_ACCESS_TOKEN."
+        ? `The Meta token in ${cred.name} has expired or was revoked. Generate a new system-user token and update ${cred.name}.`
         : code === 4 || code === 17 || code === 613 || code === 80004
           ? "Meta is rate-limiting requests right now. Try again in a few minutes."
-          : code === 10 || code === 200 || (code === 100 && body.error?.error_subcode === 33)
-            ? "The Meta token can't see this ad account. Assign the ad account to the system user (View performance)."
-            : null;
+          : code === 200 && subcode === 5258005
+            ? `Meta has blocked the app behind ${cred.name}. Check the app in Meta for Developers.`
+            : code === 10 || code === 200 || (code === 100 && subcode === 33)
+              ? "No Meta token can see this ad account. Assign the ad account to the system user (View performance)."
+              : null;
     throw new MetaApiError(message ? `${message} ${raw}` : raw, response.status);
   }
   return body;
 }
 
 /** Follows `paging.next` (a few pages at most) and returns every row. */
-async function allRows<T>(path: string, params: Record<string, string | number>, maxPages = 6): Promise<T[]> {
+async function allRows<T>(cred: Cred, path: string, params: Record<string, string | number>, maxPages = 6): Promise<T[]> {
   type Page = { data?: T[]; paging?: { next?: string } };
-  let page = await graph<Page>(path, params);
+  let page = await graph<Page>(cred, path, params);
   const rows = [...(page.data ?? [])];
   for (let i = 1; i < maxPages && page.paging?.next; i++) {
-    page = await graphUrl<Page>(page.paging.next, process.env.META_ACCESS_TOKEN!.trim());
+    page = await graphUrl<Page>(cred, page.paging.next);
     rows.push(...(page.data ?? []));
   }
   return rows;
@@ -83,17 +103,48 @@ async function allRows<T>(path: string, params: Record<string, string | number>,
 
 export type MetaAdAccount = { id: string; name: string; business: string | null };
 
-/** Ad accounts the token can read. */
-export function listMetaAdAccounts(): Promise<MetaAdAccount[]> {
+type AccountList = { accounts: (MetaAdAccount & { cred: string })[]; failures: string[] };
+
+/** Every token's ad accounts. A failing token is noted, not fatal, unless every token fails. */
+function readableAccounts(): Promise<AccountList> {
   return cached("meta:accounts", 5 * 60_000, async () => {
-    const rows = await allRows<{ account_id: string; name?: string; business_name?: string }>("me/adaccounts", {
-      fields: "account_id,name,business_name",
-      limit: 200,
+    const creds = metaTokens();
+    if (!creds.length) throw new MetaNotConfiguredError();
+    const results = await Promise.allSettled(
+      creds.map((cred) =>
+        allRows<{ account_id: string; name?: string; business_name?: string }>(cred, "me/adaccounts", { fields: "account_id,name,business_name", limit: 200 }),
+      ),
+    );
+    const seen = new Map<string, MetaAdAccount & { cred: string }>();
+    const failures: string[] = [];
+    results.forEach((result, i) => {
+      if (result.status === "rejected") {
+        failures.push(`${creds[i].name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+        return;
+      }
+      for (const a of result.value) {
+        if (!seen.has(a.account_id)) seen.set(a.account_id, { id: a.account_id, name: a.name || a.account_id, business: a.business_name || null, cred: creds[i].name });
+      }
     });
-    return rows
-      .map((a) => ({ id: a.account_id, name: a.name || a.account_id, business: a.business_name || null }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    if (failures.length === creds.length) throw new MetaApiError(failures.join(" · "), 502);
+    return { accounts: [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)), failures };
   });
+}
+
+/** Ad accounts the tokens can read, plus any token that failed. */
+export async function listMetaAdAccounts(): Promise<{ accounts: MetaAdAccount[]; failures: string[] }> {
+  const { accounts, failures } = await readableAccounts();
+  return { accounts: accounts.map((a) => ({ id: a.id, name: a.name, business: a.business })), failures };
+}
+
+/** The token that can read this ad account; the first token when none lists it (so Meta's own error comes back). */
+async function credFor(adAccountId: string): Promise<Cred> {
+  const creds = metaTokens();
+  if (!creds.length) throw new MetaNotConfiguredError();
+  if (creds.length === 1) return creds[0];
+  const list = await readableAccounts().catch(() => null);
+  const name = list?.accounts.find((a) => a.id === adAccountId)?.cred;
+  return creds.find((c) => c.name === name) ?? creds[0];
 }
 
 /** "act_123", "123" or a pasted URL with act=123 → "123"; null when it isn't an account number. */
@@ -165,17 +216,17 @@ const ratio = (a: number, b: number, scale = 1) => (b ? (a / b) * scale : 0);
 
 type Span = { start: string; end: string };
 
-function accountInfo(adAccountId: string) {
+function accountInfo(cred: Cred, adAccountId: string) {
   return cached(`meta:info:${adAccountId}`, 24 * 60 * 60_000, () =>
-    graph<{ name?: string; currency?: string; timezone_name?: string }>(`act_${adAccountId}`, { fields: "name,currency,timezone_name" }),
+    graph<{ name?: string; currency?: string; timezone_name?: string }>(cred, `act_${adAccountId}`, { fields: "name,currency,timezone_name" }),
   );
 }
 
 /** Account totals for two date ranges, as [current, previous]. */
-async function twoPeriods(act: string, current: Span, previous: Span): Promise<[Sums, Sums]> {
+async function twoPeriods(cred: Cred, act: string, current: Span, previous: Span): Promise<[Sums, Sums]> {
   const rows =
     (
-      await graph<{ data?: InsightRow[] }>(`${act}/insights`, {
+      await graph<{ data?: InsightRow[] }>(cred, `${act}/insights`, {
         level: "account",
         fields: "spend,impressions,reach,inline_link_clicks,actions,action_values",
         time_ranges: JSON.stringify([
@@ -188,8 +239,8 @@ async function twoPeriods(act: string, current: Span, previous: Span): Promise<[
 }
 
 /** Campaigns or ads in a date range, most spend first, zero-spend rows dropped. */
-function ranked(act: string, level: "campaign" | "ad", span: Span, limit: number) {
-  return graph<{ data?: InsightRow[] }>(`${act}/insights`, {
+function ranked(cred: Cred, act: string, level: "campaign" | "ad", span: Span, limit: number) {
+  return graph<{ data?: InsightRow[] }>(cred, `${act}/insights`, {
     level,
     fields: `${level === "campaign" ? "campaign_id,campaign_name" : "ad_id,ad_name"},spend,actions,action_values`,
     time_range: JSON.stringify({ since: span.start, until: span.end }),
@@ -252,10 +303,11 @@ export function metaAdsWeek(adAccountId: string, week: Span, previousWeek: Span)
   if (!/^\d{1,25}$/.test(adAccountId)) throw new Error("Invalid Meta ad account ID.");
   const act = `act_${adAccountId}`;
   return cached(`meta:week:${adAccountId}:${week.start}:${previousWeek.start}`, REPORT_TTL, async () => {
+    const cred = await credFor(adAccountId);
     const [info, [now, before], campaignRows] = await Promise.all([
-      accountInfo(adAccountId),
-      twoPeriods(act, week, previousWeek),
-      ranked(act, "campaign", week, 8),
+      accountInfo(cred, adAccountId),
+      twoPeriods(cred, act, week, previousWeek),
+      ranked(cred, act, "campaign", week, 8),
     ]);
     const currency = info.currency || "USD";
     const hasPurchases = Boolean(now.purchases || before.purchases);
@@ -273,23 +325,24 @@ export function metaAdsReport(adAccountId: string, days: number): Promise<MetaAd
   if (!/^\d{1,25}$/.test(adAccountId)) throw new Error("Invalid Meta ad account ID.");
   const act = `act_${adAccountId}`;
   return cached(`meta:${adAccountId}:${days}`, REPORT_TTL, async () => {
-    const info = await accountInfo(adAccountId);
+    const cred = await credFor(adAccountId);
+    const info = await accountInfo(cred, adAccountId);
     const currency = info.currency || "USD";
     const win = windowFor(days, info.timezone_name || "America/Chicago");
     const current = { start: win.start, end: win.end };
     const money: MetricFormat = `currency:${currency}`;
 
     const [[now, before], dailyRows, campaignRows, adRows] = await Promise.all([
-      twoPeriods(act, current, { start: win.previousStart, end: win.previousEnd }),
-      allRows<InsightRow>(`${act}/insights`, {
+      twoPeriods(cred, act, current, { start: win.previousStart, end: win.previousEnd }),
+      allRows<InsightRow>(cred, `${act}/insights`, {
         level: "account",
         fields: "spend,impressions,inline_link_clicks,actions,action_values",
         time_range: JSON.stringify({ since: win.previousStart, until: win.end }),
         time_increment: 1,
         limit: 500,
       }),
-      ranked(act, "campaign", current, 15),
-      ranked(act, "ad", current, 10),
+      ranked(cred, act, "campaign", current, 15),
+      ranked(cred, act, "ad", current, 10),
     ]);
 
     const hasPurchases = Boolean(now.purchases || before.purchases);

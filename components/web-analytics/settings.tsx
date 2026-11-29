@@ -24,7 +24,7 @@ export function WebSettings({
   sites: WebSite[];
   ga4: Listing<Ga4Property>;
   search: Listing<SearchSite>;
-  meta: Listing<MetaAdAccount>;
+  meta: MetaListing;
   people: PersonRow[];
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -281,16 +281,28 @@ function PersonAccess({
   );
 }
 
-function MetaConnection({ meta }: { meta: Listing<MetaAdAccount> }) {
+/** Meta's list also notes tokens that failed while others worked. */
+type MetaListing = { list: MetaAdAccount[]; failures?: string[] } | { error: string } | null;
+
+function MetaConnection({ meta }: { meta: MetaListing }) {
   if (meta) {
     return (
       <section className="card p-5">
         <h2 className="text-lg font-bold text-white">Meta connection</h2>
         <p className="mt-1 text-sm text-muted">
           {"list" in meta
-            ? `Connected. The token can read ${meta.list.length} ad account${meta.list.length === 1 ? "" : "s"}. To add a client, assign their ad account to the system user in Meta Business settings (View performance).`
-            : "The token is set, but Meta returned an error (below)."}
+            ? `Connected. The tokens can read ${meta.list.length} ad account${meta.list.length === 1 ? "" : "s"}. To add a client, assign their ad account to a system user in Meta Business settings (View performance). A client in another business portfolio needs its own system user and token: add it in Vercel as META_ACCESS_TOKEN_<NAME>, e.g. META_ACCESS_TOKEN_NORTHWESTERN.`
+            : "A token is set, but Meta returned an error (below)."}
         </p>
+        {"list" in meta && meta.failures?.length ? (
+          <div className="mt-2 space-y-1 text-sm text-amber-200">
+            {meta.failures.map((f) => (
+              <p className="flex items-start gap-1.5" key={f}>
+                <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" /> {f}
+              </p>
+            ))}
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -312,7 +324,7 @@ function MetaConnection({ meta }: { meta: Listing<MetaAdAccount> }) {
   );
 }
 
-function Listings({ ga4, search, meta }: { ga4: Listing<Ga4Property>; search: Listing<SearchSite>; meta: Listing<MetaAdAccount> }) {
+function Listings({ ga4, search, meta }: { ga4: Listing<Ga4Property>; search: Listing<SearchSite>; meta: MetaListing }) {
   const problems = [
     ga4 && "error" in ga4 ? `GA4: ${ga4.error}` : null,
     search && "error" in search ? `Search Console: ${search.error}` : null,
