@@ -33,14 +33,25 @@ export function Popover({
   const panelRef = useRef<HTMLElement>(null);
   const [position, setPosition] = useState(anchor);
 
-  // Keep the panel on screen.
+  // Keep the panel on screen, including when it grows (e.g. a submenu opens).
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const rect = panel.getBoundingClientRect();
-    const left = Math.max(8, Math.min(anchor.left, window.innerWidth - rect.width - 8));
-    const top = anchor.top + rect.height > window.innerHeight - 8 ? Math.max(8, window.innerHeight - rect.height - 8) : anchor.top;
-    setPosition({ top, left });
+    const place = () => {
+      const width = panel.offsetWidth;
+      const height = panel.offsetHeight;
+      const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
+      const top = anchor.top + height > window.innerHeight - 8 ? Math.max(8, window.innerHeight - height - 8) : anchor.top;
+      setPosition((p) => (p.top === top && p.left === left ? p : { top, left }));
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
   }, [anchor]);
 
   useEffect(() => {
