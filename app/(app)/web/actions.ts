@@ -59,14 +59,14 @@ export async function setWebClientAccessAction(userId: string, boardId: string, 
   });
 }
 
-/** Links a client board to its GA4 property, Search Console site and Meta ad account (blank clears any of them). */
+/** Links a client board to its GA4 property, Search Console site, Meta ad account and Clarity project (blank clears any of them). */
 export async function setWebSiteAction(
   boardId: string,
-  input: { ga4PropertyId?: string | null; searchConsoleSite?: string | null; metaAdAccountId?: string | null },
+  input: { ga4PropertyId?: string | null; searchConsoleSite?: string | null; metaAdAccountId?: string | null; clarityProjectId?: string | null },
 ): Promise<WebResult> {
   return asAdmin(async () => {
     const admin = createAdminClient();
-    const { data: current } = await admin.from("web_analytics_sites").select("ga4_property_id, search_console_site, meta_ad_account_id").eq("board_id", boardId).maybeSingle();
+    const { data: current } = await admin.from("web_analytics_sites").select("*").eq("board_id", boardId).maybeSingle();
 
     let ga4 = current?.ga4_property_id ?? null;
     if (input.ga4PropertyId !== undefined) {
@@ -88,14 +88,19 @@ export async function setWebSiteAction(
       meta = id;
     }
 
+    let clarity: string | null = current?.clarity_project_id ?? null;
+    if (input.clarityProjectId !== undefined) {
+      clarity = (input.clarityProjectId ?? "").trim().toLowerCase() || null;
+      if (clarity && !/^[a-z0-9]{4,32}$/.test(clarity)) throw new Error("A Clarity project ID is letters and numbers, like abc123defg (Clarity → Settings → Overview).");
+    }
+
+    // Only send the Clarity column when it's set, so linking still works before its migration runs.
+    const row: Record<string, string | null> = { board_id: boardId, ga4_property_id: ga4, search_console_site: site, meta_ad_account_id: meta, updated_at: new Date().toISOString() };
     const { error } =
-      ga4 || site || meta
+      ga4 || site || meta || clarity
         ? await admin
             .from("web_analytics_sites")
-            .upsert(
-              { board_id: boardId, ga4_property_id: ga4, search_console_site: site, meta_ad_account_id: meta, updated_at: new Date().toISOString() },
-              { onConflict: "board_id" },
-            )
+            .upsert(clarity || current?.clarity_project_id ? { ...row, clarity_project_id: clarity } : row, { onConflict: "board_id" })
         : await admin.from("web_analytics_sites").delete().eq("board_id", boardId);
     if (error) throw new Error(error.message);
   });

@@ -54,13 +54,14 @@ export function WebSettings({
         </p>
         <Listings ga4={ga4} meta={meta} search={search} />
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] text-sm">
+          <table className="w-full min-w-[1100px] text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wider text-muted">
                 <th className="py-2 pr-3 font-semibold">Board</th>
                 <th className="px-3 py-2 font-semibold">GA4 property</th>
                 <th className="px-3 py-2 font-semibold">Search Console site</th>
-                <th className="py-2 pl-3 font-semibold">Meta ad account</th>
+                <th className="px-3 py-2 font-semibold">Meta ad account</th>
+                <th className="py-2 pl-3 font-semibold">Clarity project</th>
               </tr>
             </thead>
             <tbody>
@@ -85,7 +86,7 @@ export function WebSettings({
                       value={site.searchConsoleSite}
                     />
                   </td>
-                  <td className="py-2.5 pl-3">
+                  <td className="px-3 py-2.5">
                     <Picker
                       disabled={pending}
                       onChange={(value) => run(() => setWebSiteAction(site.boardId, { metaAdAccountId: value }))}
@@ -94,6 +95,15 @@ export function WebSettings({
                       }
                       placeholder="act_123456789012345"
                       value={site.metaAdAccountId}
+                    />
+                  </td>
+                  <td className="py-2.5 pl-3">
+                    <Picker
+                      disabled={pending}
+                      onChange={(value) => run(() => setWebSiteAction(site.boardId, { clarityProjectId: value }))}
+                      options={null}
+                      placeholder="Project ID"
+                      value={site.clarityProjectId}
                     />
                   </td>
                 </tr>

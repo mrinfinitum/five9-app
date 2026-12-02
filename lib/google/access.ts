@@ -32,18 +32,28 @@ export function accessTo(access: WebAccess | null, boardId: string): ClientAcces
   return access.boards.get(boardId) ?? { web: false, meta: false };
 }
 
-export type VisibleSite = WebSite & { canWeb: boolean; canMeta: boolean };
+export type VisibleSite = WebSite & { canWeb: boolean; canMeta: boolean; canClarity: boolean };
 
-/** Linked client sites this person may see, with what they may see on each. */
-export async function visibleWebSites(userId: string): Promise<VisibleSite[]> {
+/**
+ * Linked client sites this person may see, with what they may see on each.
+ * Clarity is narrower than web analytics: only admins and people given that
+ * client's web analytics one by one see it, not everyone who sees all clients.
+ */
+export async function visibleWebSites(userId: string, isAdmin = false): Promise<VisibleSite[]> {
   const access = await webAccessFor(userId);
   if (!access) return [];
   return (await listWebSites())
     .map((s) => {
       const a = accessTo(access, s.boardId);
-      return { ...s, canWeb: a.web && Boolean(s.ga4PropertyId || s.searchConsoleSite), canMeta: a.meta && Boolean(s.metaAdAccountId) };
+      const ownClient = !access.all && a.web;
+      return {
+        ...s,
+        canWeb: a.web && Boolean(s.ga4PropertyId || s.searchConsoleSite),
+        canMeta: a.meta && Boolean(s.metaAdAccountId),
+        canClarity: Boolean(s.clarityProjectId) && (isAdmin || ownClient),
+      };
     })
-    .filter((s) => s.canWeb || s.canMeta);
+    .filter((s) => s.canWeb || s.canMeta || s.canClarity);
 }
 
 /** Signed-in user who may see web analytics; everyone else goes back to their boards. */
@@ -60,14 +70,16 @@ export type WebSite = {
   ga4PropertyId: string | null;
   searchConsoleSite: string | null;
   metaAdAccountId: string | null;
+  clarityProjectId: string | null;
 };
 
-/** Every board, with its linked GA4 property, Search Console site and Meta ad account (if any). */
+/** Every board, with its linked GA4 property, Search Console site, Meta ad account and Clarity project (if any). */
 export async function listWebSites(): Promise<WebSite[]> {
   const admin = createAdminClient();
   const [boards, sites] = await Promise.all([
     admin.from("boards").select("id, name, slug").order("name"),
-    admin.from("web_analytics_sites").select("board_id, ga4_property_id, search_console_site, meta_ad_account_id"),
+    // "*" so this keeps working before a migration adds a newer column.
+    admin.from("web_analytics_sites").select("*"),
   ]);
   if (boards.error) throw new Error(boards.error.message);
   if (sites.error) throw new Error(sites.error.message);
@@ -79,5 +91,6 @@ export async function listWebSites(): Promise<WebSite[]> {
     ga4PropertyId: byBoard.get(b.id)?.ga4_property_id ?? null,
     searchConsoleSite: byBoard.get(b.id)?.search_console_site ?? null,
     metaAdAccountId: byBoard.get(b.id)?.meta_ad_account_id ?? null,
+    clarityProjectId: byBoard.get(b.id)?.clarity_project_id ?? null,
   }));
 }

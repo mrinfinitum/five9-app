@@ -1,10 +1,11 @@
-import { CalendarDays, Globe, Search, Settings, TriangleAlert } from "lucide-react";
+import { CalendarDays, ExternalLink, Globe, MousePointerClick, Search, Settings, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { RankedList, TotalTiles, TrendPanel } from "@/components/web-analytics/charts";
 import { SiteSwitcher } from "@/components/web-analytics/site-switcher";
 import { requireUser } from "@/lib/auth";
+import { clarityDashboardUrl, clarityReport, clarityToken } from "@/lib/clarity/clarity";
 import { hasWebAnalyticsAccess, visibleWebSites, type WebSite } from "@/lib/google/access";
 import { GoogleApiError, GoogleNotConfiguredError } from "@/lib/google/client";
 import { formatDay } from "@/lib/google/format";
@@ -18,6 +19,7 @@ const VIEWS = [
   { key: "analytics", label: "Google Analytics" },
   { key: "search", label: "Search Console" },
   { key: "meta", label: "Meta ads" },
+  { key: "clarity", label: "Clarity" },
 ] as const;
 type ViewKey = (typeof VIEWS)[number]["key"];
 
@@ -39,12 +41,18 @@ async function Dashboard({ searchParams }: { searchParams: PageProps<"/web">["se
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
   const range = rangeFor(one(params.range));
   // Only the clients (and the parts of each) this person has been given.
-  const sites = await visibleWebSites(user.id);
+  const sites = await visibleWebSites(user.id, user.isAdmin);
   const site = sites.find((s) => s.slug === one(params.client)) ?? sites[0];
   // Tabs for what this client has linked and this person may see; an unavailable ?view= falls back to the first.
   const views = site
     ? VIEWS.filter((v) =>
-        v.key === "analytics" ? site.canWeb && site.ga4PropertyId : v.key === "search" ? site.canWeb && site.searchConsoleSite : site.canMeta && site.metaAdAccountId,
+        v.key === "analytics"
+          ? site.canWeb && site.ga4PropertyId
+          : v.key === "search"
+            ? site.canWeb && site.searchConsoleSite
+            : v.key === "meta"
+              ? site.canMeta && site.metaAdAccountId
+              : site.canClarity,
       )
     : [];
   const view: ViewKey | undefined = (views.find((v) => v.key === one(params.view)) ?? views[0])?.key;
@@ -58,7 +66,7 @@ async function Dashboard({ searchParams }: { searchParams: PageProps<"/web">["se
             <Globe className="h-3.5 w-3.5" /> Web analytics
           </p>
           <h1 className="mt-1 text-3xl font-black tracking-tight text-white">{site?.name ?? "Client sites"}</h1>
-          <p className="mt-1 text-sm text-muted">Google Analytics, Search Console and Meta ads for every client, in one place.</p>
+          <p className="mt-1 text-sm text-muted">Google Analytics, Search Console, Meta ads and Clarity for every client, in one place.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {site ? (
@@ -137,6 +145,10 @@ async function Dashboard({ searchParams }: { searchParams: PageProps<"/web">["se
             ) : view === "meta" && site.metaAdAccountId ? (
               <Suspense fallback={<SectionSkeleton title="Meta ads" />} key={`meta:${site.boardId}:${range.key}`}>
                 <MetaSection adAccountId={site.metaAdAccountId} days={range.days} />
+              </Suspense>
+            ) : view === "clarity" && site.canClarity && site.clarityProjectId ? (
+              <Suspense fallback={<SectionSkeleton title="Clarity" />} key={`clarity:${site.boardId}:${range.key}`}>
+                <ClaritySection boardId={site.boardId} days={range.days} projectId={site.clarityProjectId} />
               </Suspense>
             ) : null}
           </div>
@@ -291,6 +303,63 @@ async function MetaSection({ adAccountId, days }: { adAccountId: string; days: n
       <div className="grid gap-3 xl:grid-cols-2">
         <RankedList empty="No ad spend in this period." format={money} rows={report.campaigns} title="Campaigns" unit="Spend" />
         <RankedList empty="No ad spend in this period." format={money} rows={report.ads} title="Top ads" unit="Spend" />
+      </div>
+    </section>
+  );
+}
+
+async function ClaritySection({ boardId, projectId, days }: { boardId: string; projectId: string; days: number }) {
+  const icon = <MousePointerClick aria-hidden="true" className="h-5 w-5 text-[#7f5af0]" />;
+  const dashboard = (
+    <a className="btn-ghost inline-flex items-center gap-1.5 px-3 py-1.5 text-xs" href={clarityDashboardUrl(projectId)} rel="noreferrer" target="_blank">
+      Recordings and heatmaps in Clarity <ExternalLink className="h-3.5 w-3.5" />
+    </a>
+  );
+  let report;
+  try {
+    report = await clarityReport(boardId, days);
+  } catch (error) {
+    return (
+      <section>
+        <SectionHeader icon={icon} title="Clarity" />
+        <Problem error={error} />
+      </section>
+    );
+  }
+  if (!report.daysWithData) {
+    return (
+      <section className="space-y-3">
+        <SectionHeader icon={icon} title="Clarity" window={report.window} />
+        <div className="card space-y-3 p-4 text-sm text-muted">
+          <p>
+            {clarityToken(projectId)
+              ? "No Clarity data saved for this period yet. Clarity's API only covers the last day, so numbers are saved once a day (just after midnight UTC) and build up from there."
+              : `Clarity isn't connected yet: a Clarity project admin needs to make an API token (Settings → Data Export) and add it to the server as CLARITY_API_TOKEN_${projectId.toUpperCase()}.`}
+          </p>
+          {dashboard}
+        </div>
+      </section>
+    );
+  }
+  const partial = report.daysWithData < days ? `${report.daysWithData} of ${days} days saved so far` : "Clarity counts its own sessions, so they won't match GA4";
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <SectionHeader icon={icon} note={partial} title="Clarity" window={report.window} />
+        </div>
+        {dashboard}
+      </div>
+      <TotalTiles totals={report.totals} />
+      <TrendPanel title="Sessions and frustration over time" trend={report.trend} />
+      <div className="grid gap-3 xl:grid-cols-2">
+        <RankedList linkUrls rows={report.pages} title="Top pages" unit="Sessions" />
+        <RankedList empty="No rage clicks in this period." linkUrls rows={report.rageByPage} title="Pages with rage clicks" unit="Sessions" />
+        <RankedList rows={report.channels} title="Channels" unit="Sessions" />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+          <RankedList rows={report.devices} title="Devices" unit="Sessions" />
+          <RankedList rows={report.countries} title="Countries" unit="Sessions" />
+        </div>
       </div>
     </section>
   );

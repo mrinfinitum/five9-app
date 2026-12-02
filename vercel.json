@@ -3,6 +3,7 @@
   "crons": [
     { "path": "/api/cron/weekly-digest", "schedule": "0 14 * * 1" },
     { "path": "/api/cron/web-weekly", "schedule": "15 14 * * 1" },
-    { "path": "/api/cron/security-scan", "schedule": "0 11 * * *" }
+    { "path": "/api/cron/security-scan", "schedule": "0 11 * * *" },
+    { "path": "/api/cron/clarity", "schedule": "10 0 * * *" }
   ]
 }
