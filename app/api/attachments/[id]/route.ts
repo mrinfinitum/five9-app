@@ -1,23 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { ATTACHMENT_BUCKET } from "@/lib/requests/constants";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { attachmentSignedUrl } from "@/lib/requests/service";
 import { createClient } from "@/lib/supabase/server";
 
-/** Opens an attachment via a short-lived signed URL, if the user can see its request. */
+/**
+ * Opens an attachment via a short-lived signed URL, if the user can see its
+ * request. Cookie session only; the mobile app uses
+ * GET /api/mobile/v1/attachments/[id], which returns the URL as JSON.
+ */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const supabase = await createClient();
-  const { data: attachment } = await supabase
-    .from("request_attachments")
-    .select("storage_path, file_name")
-    .eq("id", id)
-    .maybeSingle();
-  if (!attachment) return NextResponse.json({ error: "File not found" }, { status: 404 });
-
   const download = request.nextUrl.searchParams.get("download") === "1";
-  const { data, error } = await createAdminClient()
-    .storage.from(ATTACHMENT_BUCKET)
-    .createSignedUrl(attachment.storage_path, 60, download ? { download: attachment.file_name } : undefined);
-  if (error || !data) return NextResponse.json({ error: "Could not open the file" }, { status: 500 });
-  return NextResponse.redirect(data.signedUrl);
+  const result = await attachmentSignedUrl(await createClient(), id, { download });
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+  return NextResponse.redirect(result.url);
 }

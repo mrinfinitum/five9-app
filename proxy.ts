@@ -42,5 +42,7 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
+  // The mobile API (/api/mobile/*) authenticates with a bearer token, not the
+  // session cookie, so it skips the proxy: no cookie refresh, no login redirect.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/mobile/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)"],
 };

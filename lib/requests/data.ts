@@ -1,4 +1,5 @@
 import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { boardLogoUrl, requestCode } from "./constants";
 import type { Board, Person, ReadMarks, RequestItem, RequestType } from "./types";
@@ -98,9 +99,12 @@ export async function listArchivedSummaries(boardId: string): Promise<RequestIte
   return (data ?? []).map((row) => ({ ...mapRequest(row as Row), partial: true }));
 }
 
-/** One request with everything (conversation, files), or null if the user can't see it. */
-export async function getRequest(requestId: string): Promise<RequestItem | null> {
-  const supabase = await createClient();
+/**
+ * One request with everything (conversation, files), or null if the user can't see it.
+ * Pass `client` to read as someone other than the cookie session (e.g. a mobile bearer token).
+ */
+export async function getRequest(requestId: string, client?: SupabaseClient): Promise<RequestItem | null> {
+  const supabase = client ?? (await createClient());
   const { data, error } = await supabase.from("requests").select(REQUEST_SELECT).eq("id", requestId).maybeSingle();
   check(error);
   return data ? mapRequest(data as Row) : null;
