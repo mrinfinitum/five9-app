@@ -104,7 +104,8 @@ export function mobileRoute<P extends Params = Record<string, never>>(
     try {
       const ctx = await authenticateMobile(request);
       if (!ctx) return unauthorized();
-      const params = await segment.params;
+      // Routes without dynamic segments get no params (undefined), not an empty object.
+      const params = ((await segment?.params) ?? {}) as P;
       if (Object.values(params).some((value) => !isUuid(value))) return apiError(404, "Not found.");
       return await handler({ request, ctx, params });
     } catch (error) {

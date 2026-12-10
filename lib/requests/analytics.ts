@@ -212,15 +212,8 @@ export async function getOverallAnalytics(): Promise<OverallAnalytics> {
     .map((r) => ({ id: r.id, boardId: r.board_id, status: r.status, typeKey: r.request_type, dueDate: r.due_date, assigneeIds: assigneesOf(r) }));
 
   // Survey answers live behind the service role; only rating, date, and board leave the server.
-  const { createAdminClient } = await import("@/lib/supabase/admin");
-  const { data: surveys } = await createAdminClient()
-    .from("request_surveys")
-    .select("rating, responded_at, requests!inner(board_id)")
-    .not("rating", "is", null);
-  const ratings = (surveys ?? []).flatMap((s) => {
-    const req = (Array.isArray(s.requests) ? s.requests[0] : s.requests) as { board_id: string } | null;
-    return s.responded_at && req ? [{ boardId: req.board_id, rating: s.rating as number, respondedAt: s.responded_at }] : [];
-  });
+  const { listRatings } = await import("./survey");
+  const ratings = await listRatings().catch(() => []); // as before: the page still loads without ratings
 
   const usedPeople = new Set(completions.flatMap((c) => [c.agent?.id, ...c.assigneeIds]).concat(open.flatMap((o) => o.assigneeIds)));
   const people = [...usedPeople]

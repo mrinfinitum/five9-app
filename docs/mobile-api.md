@@ -126,6 +126,8 @@ comments to 4000, category names to 60, phone numbers to 40.
 | GET | `/attachments/{id}` | Signed URL to open/download a file |
 | DELETE | `/attachments/{id}` | Delete a file |
 | POST | `/boards/{id}/archive-closed` | Archive all completed/cancelled requests on a board |
+| GET | `/boards/{id}/satisfaction` | Requester happiness on a board (week, month, year to date) |
+| GET | `/analytics/ratings` | Every satisfaction rating, for all-boards analytics (admins) |
 | POST | `/request-types` | Add a request category |
 | PATCH | `/people/{id}/phone` | Set a phone number |
 
@@ -343,6 +345,31 @@ type Response = { ok: true; count: number };
 
 For someone who can't work the board this succeeds with `count: 0` (row-level security filters the rows).
 
+### GET `/boards/{id}/satisfaction`
+
+Anyone who can open the board. The averages behind "Requester happiness" on the web board analytics page; single
+answers are never returned.
+
+```ts
+type Period = { average: number | null; responses: number };
+type Response = { ok: true; pulse: { week: Period; month: Period; ytd: Period } };
+```
+
+Errors: `404` when the user can't open the board.
+
+### GET `/analytics/ratings`
+
+Admins only. Every answered rating, which the app filters by board and period like the web's all-boards analytics.
+
+```ts
+type Response = { ok: true; ratings: { boardId: string; rating: number; respondedAt: string }[] };
+```
+
+Errors: `403` `"Only admins can see analytics across all boards."`.
+
+The rest of ticket analytics (completions, turnaround, open work) is computed in the app from the same tables the
+web reads, under row-level security.
+
 ### POST `/request-types`
 
 Categories are shared by every board and only **admins** can add them (row-level security). Adding a name
@@ -390,4 +417,4 @@ Dedicated endpoints for these may be added later if the app needs server-side sh
 - Admin: users, invitations, roles, boards and board access (`app/(app)/admin`).
 - Web analytics, Meta ads and Clarity (`app/(app)/web`); `/me` only reports whether the user has access.
 - Security scans (`app/(app)/admin/security`).
-- Request analytics, survey, account / display-name changes, push notifications.
+- Survey answering, account / display-name changes, push notifications.

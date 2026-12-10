@@ -93,3 +93,16 @@ export async function getSatisfactionPulse(boardId: string, now = new Date()) {
 
   return { week: period(startOfWeek), month: period(startOfMonth), ytd: period(startOfYear) };
 }
+
+/** Every answered rating with its board and date. Admin analytics only (callers must check). */
+export async function listRatings() {
+  const { data, error } = await createAdminClient()
+    .from("request_surveys")
+    .select("rating, responded_at, requests!inner(board_id)")
+    .not("rating", "is", null);
+  if (error) throw new Error(error.message);
+  return (data ?? []).flatMap((s) => {
+    const req = (Array.isArray(s.requests) ? s.requests[0] : s.requests) as { board_id: string } | null;
+    return s.responded_at && req ? [{ boardId: req.board_id, rating: s.rating as number, respondedAt: s.responded_at }] : [];
+  });
+}
