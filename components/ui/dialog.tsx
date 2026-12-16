@@ -3,7 +3,27 @@
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
-/** Native <dialog> modal: focus trap, Escape and backdrop-click close for free. */
+/** True when any field inside has been changed from how it started (typed text, a choice, a file). */
+function hasEdits(root: HTMLElement) {
+  for (const el of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input, textarea, select")) {
+    if (el instanceof HTMLSelectElement) {
+      if ([...el.options].some((o) => o.selected !== o.defaultSelected)) return true;
+    } else if (el.type === "checkbox" || el.type === "radio") {
+      if ((el as HTMLInputElement).checked !== (el as HTMLInputElement).defaultChecked) return true;
+    } else if (el.type === "file") {
+      if ((el as HTMLInputElement).files?.length) return true;
+    } else if (!["hidden", "button", "submit", "reset"].includes(el.type) && el.value !== el.defaultValue) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Native <dialog> modal with a focus trap. Escape and a click on the backdrop close
+ * it, except while a form inside has unsaved edits (then only the X or a Cancel
+ * button does), so a stray key or click can't throw away what someone typed.
+ */
 export function Dialog({
   title,
   onClose,
@@ -18,6 +38,13 @@ export function Dialog({
   size?: "sm" | "md" | "xl";
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // A click counts as a backdrop click only if the press also started on the backdrop:
+  // selecting text and letting go outside the panel fires a click on the dialog itself.
+  const pressedBackdrop = useRef(false);
+  const dismiss = () => {
+    if (ref.current && hasEdits(ref.current)) return;
+    onClose();
+  };
 
   useEffect(() => {
     const dialog = ref.current;
@@ -32,10 +59,14 @@ export function Dialog({
       className={`m-auto max-h-[92vh] ${width} overflow-hidden rounded-xl border border-line bg-panel p-0 text-neutral-100 shadow-2xl backdrop:bg-black/70`}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        dismiss();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose();
+        if (e.target === ref.current && pressedBackdrop.current) dismiss();
+        pressedBackdrop.current = false;
+      }}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === ref.current;
       }}
       ref={ref}
     >
