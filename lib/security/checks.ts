@@ -369,6 +369,8 @@ export async function appChecks(appUrl: string, supabase: { url: string; publish
   for (const path of ["/admin", "/web", "/analytics", "/admin/security", "/api/profile", "/api/attachments/00000000-0000-0000-0000-000000000000"]) {
     checksRun++;
     const res = await get(`${appUrl}${path}`, { redirect: "manual" });
+    // A firewall challenge (429/403) means the request never reached the app; the outside checks report that once as scan-blocked.
+    if (res && challenged(res)) continue;
     const toLogin = res && res.status >= 300 && res.status < 400 && (res.location ?? "").includes("/login");
     if (res && !toLogin && res.status !== 401 && res.status !== 404) {
       add({ checkKey: `unauth:${path}`, severity: "critical", title: `${path} opens without signing in`, detail: `Expected a redirect to sign-in; got HTTP ${res.status}.`, fixHint: "Check proxy.ts public paths and the page's own auth check.", fixable: true });
@@ -377,6 +379,7 @@ export async function appChecks(appUrl: string, supabase: { url: string; publish
   for (const path of ["/api/cron/weekly-digest?dry=1", "/api/cron/web-weekly?dry=1", "/api/cron/security-scan"]) {
     checksRun++;
     const res = await get(`${appUrl}${path}`, { redirect: "manual", headers: { Authorization: "Bearer wrong" } });
+    if (res && challenged(res)) continue;
     if (res && res.status !== 401 && res.status !== 404) {
       add({ checkKey: `cron-open:${path.split("?")[0]}`, severity: "critical", title: `${path.split("?")[0]} runs without the cron secret`, detail: `Got HTTP ${res.status} with a wrong secret.`, fixHint: "Require CRON_SECRET with a constant-time comparison.", fixable: true });
     }
